@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>点光源下任意多面体的投影面积</title>
+<style>
+  :root {
+    --bg: #0f1218; --panel: rgba(18, 22, 30, 0.92); --line: #2a3140;
+    --text: #e6e9ef; --muted: #8b94a7; --accent: #ff9a4a; --accent2: #ffd27a; --ok: #6fd3a0; --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.45 "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; overflow: hidden; }
+  #app { position: fixed; inset: 0; }
+  #panel {
+    position: fixed; top: 10px; right: 10px; bottom: 10px; width: 340px; overflow-y: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+    backdrop-filter: blur(6px);
+  }
+  #panel h1 { font-size: 15px; margin: 0 0 8px; font-weight: 600; letter-spacing: .5px; }
+  #panel h2 { font-size: 12px; margin: 14px 0 6px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 1px; }
+  .big { font-size: 34px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .big small { font-size: 12px; color: var(--muted); font-weight: 400; }
+  #status { margin-top: 4px; font-size: 12px; color: var(--muted); min-height: 18px; }
+  #status.bad { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td { padding: 3px 0; border-bottom: 1px dashed #222937; }
+  td:first-child { color: var(--muted); }
+  td:last-child { text-align: right; }
+  .ok { color: var(--ok); } .warn { color: var(--accent2); } .err { color: var(--bad); }
+  .formula { margin-top: 10px; padding: 8px 10px; background: #151a23; border-radius: 6px; border: 1px solid var(--line);
+    font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; color: #c9d1e0; }
+  canvas.view { width: 100%; display: block; background: #121620; border: 1px solid var(--line); border-radius: 6px; }
+  #top { height: 300px; } #chart { height: 170px; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .legend i { display: inline-block; width: 12px; height: 8px; margin-right: 4px; vertical-align: middle; border-radius: 2px; }
+  #hint { position: fixed; left: 12px; bottom: 10px; color: var(--muted); font-size: 12px;
+    background: rgba(15,18,24,.75); padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); }
+  #hint b { color: var(--text); }
+  .lil-gui.root { position: fixed; top: 10px; left: 10px; }
+  #modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 10; }
+  #modal .box { width: min(640px, 92vw); background: #161b24; border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  #modal textarea { width: 100%; height: 300px; background: #0f1218; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; font: 12px Consolas, monospace; padding: 8px; }
+  #modal .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; align-items: center; }
+  #modal .row span { flex: 1; color: var(--bad); font-size: 12px; }
+  button { background: #2a3242; color: var(--text); border: 1px solid #3a4458; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #1a1208; font-weight: 600; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+    "polygon-clipping": "https://cdn.jsdelivr.net/npm/polygon-clipping@0.15.7/+esm"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="panel">
+  <h1>点光源 · 多面体投影面积</h1>
+  <div class="big"><span id="area">—</span> <small>平方单位</small></div>
+  <div id="status"></div>
+  <table id="stats"></table>
+  <div class="formula">
+    P′ = L + t·(P − L),&nbsp; t = (L<sub>y</sub> − h)/(L<sub>y</sub> − P<sub>y</sub>)<br/>
+    S = | ⋃ proj(迎光三角面) |&nbsp; （多边形并集 + 鞋带公式）
+  </div>
+
+  <h2>俯视图（沿 −y 方向）</h2>
+  <canvas id="top" class="view"></canvas>
+  <div class="legend">
+    <span><i style="background:#ff9a4a"></i>点光源影子</span>
+    <span><i style="background:#7f8aa3"></i>平行光（正投影）</span>
+    <span><i style="background:#ffd27a;border-radius:50%"></i>光源垂足</span>
+  </div>
+
+  <h2>面积 − 光源高度 L<sub>y</sub></h2>
+  <canvas id="chart" class="view"></canvas>
+  <div class="legend">
+    <span><i style="background:#ff9a4a"></i>S(L<sub>y</sub>)，固定 L<sub>x</sub>、L<sub>z</sub></span>
+    <span><i style="background:#7f8aa3"></i>渐近线：正投影面积</span>
+  </div>
+</div>
+
+<div id="hint">
+  <b>左键</b>旋转视角 · <b>右键</b>平移 · <b>滚轮</b>缩放 · 拖动坐标轴移动对象 ·
+  <b>Q</b> 切换 光源/多面体 · <b>W</b> 平移 · <b>E</b> 旋转
+</div>
+
+<div id="modal">
+  <div class="box">
+    <div style="margin-bottom:8px;color:var(--muted)">
+      自定义多面体（JSON）：<code>vertices</code> 为顶点坐标，<code>faces</code> 为面（顶点索引，多边形面会自动扇形三角化）。需为封闭曲面。
+    </div>
+    <textarea id="customText"></textarea>
+    <div class="row"><span id="customErr"></span>
+      <button id="customCancel">取消</button><button id="customOk" class="primary">应用</button></div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
+import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
+import polygonClipping from 'polygon-clipping';
+
+/* =========================================================
+ *  1. 场景
+ * ========================================================= */
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0f1218);
+scene.fog = new THREE.Fog(0x0f1218, 30, 70);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 200);
+camera.position.set(8, 7.5, 10);
+
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.target.set(-1, 1, 0);
+orbit.enableDamping = true;
+
+scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x20242c, 0.45));
+
+// 光源组：可见小球 + 点光源
+const lightRig = new THREE.Group();
+lightRig.position.set(1.8, 6, 1.2);
+const pointLight = new THREE.PointLight(0xfff1dc, 2.4, 0, 0);
+pointLight.castShadow = true;
+pointLight.shadow.mapSize.set(2048, 2048);
+pointLight.shadow.camera.near = 0.05;
+pointLight.shadow.camera.far = 80;
+pointLight.shadow.bias = -0.0015;
+lightRig.add(pointLight);
+const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.12, 24, 16), new THREE.MeshBasicMaterial({ color: 0xffe9a8 }));
+const halo = new THREE.Mesh(new THREE.SphereGeometry(0.28, 24, 16),
+  new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.18, depthWrite: false }));
+lightRig.add(bulb, halo);
+scene.add(lightRig);
+
+// 地面
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(80, 80),
+  new THREE.MeshStandardMaterial({ color: 0x8a909c, roughness: 0.95, metalness: 0 }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+const grid = new THREE.GridHelper(40, 40, 0x3c4456, 0x3c4456);
+grid.material.transparent = true; grid.material.opacity = 0.45;
+scene.add(grid);
+
+// 多面体
+const meshMat = new THREE.MeshStandardMaterial({ color: 0x5aa9ff, roughness: 0.45, metalness: 0.1,
+  flatShading: true, side: THREE.DoubleSide, transparent: true, opacity: 1 });
+const mesh = new THREE.Mesh(new THREE.BufferGeometry(), meshMat);
+mesh.castShadow = true;
+scene.add(mesh);
+const edges = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xcfe6ff }));
+mesh.add(edges);
+
+// 解析影子叠加层
+const overlayGroup = new THREE.Group();
+scene.add(overlayGroup);
+const overlayFillMat = new THREE.MeshBasicMaterial({ color: 0xff9a4a, transparent: true, opacity: 0.42,
+  depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+const overlayLineMat = new THREE.LineBasicMaterial({ color: 0xffc48a });
+let overlayFill = null, overlayLine = null;
+
+// 光线
+const raysGeom = new THREE.BufferGeometry();
+const rays = new THREE.LineSegments(raysGeom, new THREE.LineBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.35, depthWrite: false }));
+scene.add(rays);
+const dropGeom = new THREE.BufferGeometry();
+const dropLine = new THREE.Line(dropGeom, new THREE.LineDashedMaterial({ color: 0xffd27a, dashSize: 0.15, gapSize: 0.1, transparent: true, opacity: 0.7 }));
+scene.add(dropLine);
+const footMark = new THREE.Mesh(new THREE.RingGeometry(0.08, 0.14, 32),
+  new THREE.MeshBasicMaterial({ color: 0xffd27a, side: THREE.DoubleSide, depthWrite: false }));
+footMark.rotation.x = -Math.PI / 2;
+scene.add(footMark);
+
+// 变换控制器
+const tc = new TransformControls(camera, renderer.domElement);
+tc.setSize(0.8);
+scene.add(tc.getHelper());
+tc.addEventListener('dragging-changed', e => { orbit.enabled = !e.value; });
+tc.addEventListener('objectChange', () => { syncParamsFromScene(); markDirty(); });
+
+/* =========================================================
+ *  2. 预设形状
+ * ========================================================= */
+function extrude(shape, depth) {
+  const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
+  g.center();
+  return g;
+}
+const SHAPES = {
+  tetra:   { label: '正四面体', convex: true,  make: () => new THREE.TetrahedronGeometry(1.3) },
+  cube:    { label: '正方体',   convex: true,  make: () => new THREE.BoxGeometry(1.6, 1.6, 1.6) },
+  octa:    { label: '正八面体', convex: true,  make: () => new THREE.OctahedronGeometry(1.25) },
+  dodeca:  { label: '正十二面体', convex: true, make: () => new THREE.DodecahedronGeometry(1.15) },
+  icosa:   { label: '正二十面体', convex: true, make: () => new THREE.IcosahedronGeometry(1.2) },
+  hull:    { label: '随机凸多面体', convex: true, make: () => {
+      const pts = [];
+      for (let i = 0; i < 16; i++) {
+        const v = new THREE.Vector3().randomDirection().multiplyScalar(0.7 + Math.random() * 0.7);
+        v.y *= 0.8; pts.push(v);
+      }
+      return new ConvexGeometry(pts);
+    } },
+  lshape:  { label: 'L 形体（非凸）', convex: false, make: () => {
+      const s = new THREE.Shape();
+      s.moveTo(0, 0); s.lineTo(2, 0); s.lineTo(2, 0.7); s.lineTo(0.7, 0.7); s.lineTo(0.7, 2); s.lineTo(0, 2); s.closePath();
+      return extrude(s, 0.8);
+    } },
+  star:    { label: '五角星棱柱（非凸）', convex: false, make: () => {
+      const s = new THREE.Shape();
+      for (let i = 0; i < 10; i++) {
+        const r = i % 2 ? 0.55 : 1.4, a = Math.PI / 2 + i * Math.PI / 5;
+        i ? s.lineTo(r * Math.cos(a), r * Math.sin(a)) : s.moveTo(r * Math.cos(a), r * Math.sin(a));
+      }
+      s.closePath();
+      return extrude(s, 0.6);
+    } },
+  frame:   { label: '空心方框（影子带孔）', convex: false, make: () => {
+      const s = new THREE.Shape();
+      s.moveTo(-1.2, -1.2); s.lineTo(1.2, -1.2); s.lineTo(1.2, 1.2); s.lineTo(-1.2, 1.2); s.closePath();
+      const h = new THREE.Path();
+      h.moveTo(-0.65, -0.65); h.lineTo(-0.65, 0.65); h.lineTo(0.65, 0.65); h.lineTo(0.65, -0.65); h.closePath();
+      s.holes.push(h);
+      const g = extrude(s, 0.35);
+      g.rotateX(-Math.PI / 2);
+      return g;
+    } },
+  torus:   { label: '环面多面体（非凸）', convex: false, make: () => {
+      const g = new THREE.TorusGeometry(1.0, 0.36, 8, 18);
+      g.rotateX(-Math.PI / 2.6);
+      return g;
+    } },
+  custom:  { label: '自定义 JSON…', convex: false, make: () => customGeometry || buildCustom(DEFAULT_CUSTOM) },
+};
+
+const DEFAULT_CUSTOM = {
+  vertices: [[-1,0,-1],[1,0,-1],[1,0,1],[-1,0,1],[-1,1.2,-1],[1,1.2,-1],[1,1.2,1],[-1,1.2,1],[0,2,-1],[0,2,1]],
+  faces: [[0,1,2,3],[3,2,6,7],[1,0,4,5],[0,3,7,4],[2,1,5,6],[7,6,9],[5,4,8],[4,7,9,8],[6,5,8,9]],
+};
+let customGeometry = null;
+function buildCustom(def) {
+  const V = def.vertices, F = def.faces;
+  if (!Array.isArray(V) || !Array.isArray(F) || V.length < 4 || F.length < 4) throw new Error('至少需要 4 个顶点和 4 个面');
+  const pos = [];
+  for (const f of F) {
+    if (!Array.isArray(f) || f.length < 3) throw new Error('每个面至少 3 个顶点索引');
+    for (let i = 1; i < f.length - 1; i++) for (const k of [f[0], f[i], f[i + 1]]) {
+      const v = V[k];
+      if (!v || v.length !== 3 || v.some(x => !Number.isFinite(x))) throw new Error(`顶点索引 ${k} 无效`);
+      pos.push(...v);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  g.center();
+  return g;
+}
+
+/* =========================================================
+ *  3. 参数 & GUI
+ * ========================================================= */
+const params = {
+  shape: 'dodeca', scale: 1,
+  target: 'light', mode: 'translate',
+  lx: lightRig.position.x, ly: lightRig.position.y, lz: lightRig.position.z,
+  planeH: 0,
+  showShadowMap: true, showOverlay: true, showRays: true, wireframe: false, autoRotate: false,
+  regenerate: () => setShape('hull'),
+  editCustom: () => openCustom(),
+  resetLight: () => { lightRig.position.set(1.8, 6, 1.2); syncParamsFromScene(); markDirty(); },
+};
+const gui = new GUI({ title: '控制面板', width: 270 });
+const shapeOpts = Object.fromEntries(Object.entries(SHAPES).map(([k, v]) => [v.label, k]));
+const fShape = gui.addFolder('多面体');
+fShape.add(params, 'shape', shapeOpts).name('形状').onChange(k => { if (k === 'custom' && !customGeometry) openCustom(); setShape(k); });
+fShape.add(params, 'scale', 0.3, 2.5, 0.01).name('缩放').onChange(() => { mesh.scale.setScalar(params.scale); markDirty(); });
+fShape.add(params, 'autoRotate').name('自动旋转');
+fShape.add(params, 'regenerate').name('重新生成随机凸体');
+fShape.add(params, 'editCustom').name('编辑自定义 JSON');
+
+const fLight = gui.addFolder('点光源 L');
+fLight.add(params, 'lx', -10, 10, 0.01).name('L.x').listen().onChange(applyLightParams);
+fLight.add(params, 'ly', 0.2, 20, 0.01).name('L.y（高度）').listen().onChange(applyLightParams);
+fLight.add(params, 'lz', -10, 10, 0.01).name('L.z').listen().onChange(applyLightParams);
+fLight.add(params, 'resetLight').name('复位光源');
+
+const fCtl = gui.addFolder('拖拽');
+fCtl.add(params, 'target', { '光源': 'light', '多面体': 'mesh' }).name('拖拽目标').listen().onChange(attachTC);
+fCtl.add(params, 'mode', { '平移': 'translate', '旋转': 'rotate' }).name('模式').listen().onChange(m => tc.setMode(m));
+
+const fView = gui.addFolder('平面 & 显示');
+fView.add(params, 'planeH', -2, 3, 0.01).name('投影平面高度 h').onChange(() => { ground.position.y = params.planeH; grid.position.y = params.planeH + 0.002; markDirty(); });
+fView.add(params, 'showShadowMap').name('渲染阴影 (shadow map)').onChange(v => { pointLight.castShadow = v; });
+fView.add(params, 'showOverlay').name('解析影子多边形').onChange(v => overlayGroup.visible = v);
+fView.add(params, 'showRays').name('光线').onChange(v => { rays.visible = v; });
+fView.add(params, 'wireframe').name('多面体半透明').onChange(v => { meshMat.opacity = v ? 0.35 : 1; meshMat.depthWrite = !v; });
+
+function applyLightParams() { lightRig.position.set(params.lx, params.ly, params.lz); markDirty(); }
+function syncParamsFromScene() {
+  params.lx = +lightRig.position.x.toFixed(3); params.ly = +lightRig.position.y.toFixed(3); params.lz = +lightRig.position.z.toFixed(3);
+}
+function attachTC() {
+  tc.attach(params.target === 'light' ? lightRig : mesh);
+  if (params.target === 'light' && params.mode === 'rotate') { params.mode = 'translate'; tc.setMode('translate'); }
+}
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
+  if (e.key === 'q' || e.key === 'Q') { params.target = params.target === 'light' ? 'mesh' : 'light'; attachTC(); }
+  if (e.key === 'w' || e.key === 'W') { params.mode = 'translate'; tc.setMode('translate'); }
+  if (e.key === 'e' || e.key === 'E') { params.mode = 'rotate'; tc.setMode('rotate'); if (params.target === 'light') { params.target = 'mesh'; attachTC(); } }
+});
+
+/* 自定义 JSON 弹窗 */
+const modal = document.getElementById('modal'), customText = document.getElementById('customText'), customErr = document.getElementById('customErr');
+customText.value = JSON.stringify(DEFAULT_CUSTOM, null, 1).replace(/\n\s+(-?\d)/g, ' $1').replace(/\n\s+\]/g, ']');
+function openCustom() { customErr.textContent = ''; modal.style.display = 'flex'; customText.focus(); }
+document.getElementById('customCancel').onclick = () => { modal.style.display = 'none'; };
+document.getElementById('customOk').onclick = () => {
+  try {
+    customGeometry = buildCustom(JSON.parse(customText.value));
+    modal.style.display = 'none';
+    params.shape = 'custom'; gui.controllersRecursive().forEach(c => c.updateDisplay());
+    setShape('custom');
+  } catch (err) { customErr.textContent = '错误：' + err.message; }
+};
+
+/* =========================================================
+ *  4. 形状切换
+ * ========================================================= */
+let shapeMeta = { convex: true, nVerts: 0, nTris: 0 };
+function setShape(key) {
+  const def = SHAPES[key];
+  let g = def.make();
+  if (key === 'custom') g = g.clone();
+  mesh.geometry.dispose();
+  mesh.geometry = g;
+  edges.geometry.dispose();
+  edges.geometry = new THREE.EdgesGeometry(g, 15);
+  // 统计
+  const pos = g.attributes.position, keys = new Set();
+  for (let i = 0; i < pos.count; i++) keys.add(`${pos.getX(i).toFixed(5)},${pos.getY(i).toFixed(5)},${pos.getZ(i).toFixed(5)}`);
+  shapeMeta = { convex: def.convex, nVerts: keys.size, nTris: (g.index ? g.index.count : pos.count) / 3 };
+  // 放到平面上方
+  mesh.rotation.set(0.25, 0.4, 0.1);
+  mesh.scale.setScalar(params.scale);
+  mesh.position.set(0, 0, 0);
+  mesh.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(mesh);
+  mesh.position.set(-0.6, params.planeH + 0.9 - box.min.y, -0.3);
+  markDirty();
+}
+
+/* =========================================================
+ *  5. 核心算法
+ * ========================================================= */
+// 收集世界坐标下的三角形：Float64Array，每 9 个数一个三角形
+function collectTris() {
+  mesh.updateMatrixWorld(true);
+  const g = mesh.geometry, pos = g.attributes.position, idx = g.index;
+  const n = (idx ? idx.count : pos.count) / 3;
+  const out = new Float64Array(n * 9), v = new THREE.Vector3(), m = mesh.matrixWorld;
+  for (let f = 0; f < n; f++) for (let k = 0; k < 3; k++) {
+    const i = idx ? idx.getX(f * 3 + k) : f * 3 + k;
+    v.fromBufferAttribute(pos, i).applyMatrix4(m);
+    out[f * 9 + k * 3] = v.x; out[f * 9 + k * 3 + 1] = v.y; out[f * 9 + k * 3 + 2] = v.z;
+  }
+  return out;
+}
+
+// 2D 三角形加入列表（统一为逆时针，剔除退化）
+function pushTri(polys, tris, p, q, r) {
+  const a2 = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  if (Math.abs(a2) < 1e-12) return;
+  if (a2 < 0) { const t = q; q = r; r = t; }
+  tris.push([p, q, r]);
+  polys.push([[p, q, r, p]]);
+}
+
+// 多边形并集（带精度回退）
+function safeUnion(polys) {
+  if (!polys.length) return [];
+  try { return polygonClipping.union(...polys); } catch (e) { /* fall through */ }
+  const q = v => Math.round(v * 1e7) / 1e7;
+  const rp = polys.map(p => [p[0].map(([x, y]) => [q(x), q(y)])]);
+  try { return polygonClipping.union(...rp); } catch (e) { console.warn('union failed', e); return null; }
+}
+
+// 鞋带公式
+function ringArea(r) {
+  let s = 0;
+  for (let i = 0, n = r.length; i < n; i++) { const a = r[i], b = r[(i + 1) % n]; s += a[0] * b[1] - b[0] * a[1]; }
+  return s / 2;
+}
+function multiPolyArea(mp) {
+  let s = 0;
+  for (const poly of mp) { s += Math.abs(ringArea(poly[0])); for (let i = 1; i < poly.length; i++) s -= Math.abs(ringArea(poly[i])); }
+  return s;
+}
+
+// 点光源中心投影：返回影子多边形（MultiPolygon）与面积
+function shadowCentral(T, L, h) {
+  let maxY = -Infinity;
+  for (let i = 1; i < T.length; i += 3) if (T[i] > maxY) maxY = T[i];
+  if (maxY >= L.y - 1e-6) return { unbounded: true, maxY };
+  if (L.y <= h) return { unbounded: true, maxY, below: true };
+  const s = L.y - h;
+  const pr = (x, y, z) => { const t = s / (L.y - y); return [L.x + t * (x - L.x), L.z + t * (z - L.z)]; };
+  const polys = [], tris = [], ptsAll = [];
+  let facing = 0;
+  for (let o = 0; o < T.length; o += 9) {
+    const ax = T[o], ay = T[o + 1], az = T[o + 2];
+    const ux = T[o + 3] - ax, uy = T[o + 4] - ay, uz = T[o + 5] - az;
+    const vx = T[o + 6] - ax, vy = T[o + 7] - ay, vz = T[o + 8] - az;
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const pa = pr(ax, ay, az), pb = pr(T[o + 3], T[o + 4], T[o + 5]), pc = pr(T[o + 6], T[o + 7], T[o + 8]);
+    ptsAll.push(pa, pb, pc);
+    // 迎光面：法线指向光源一侧（对封闭曲面，取同一侧即可，绕序无关）
+    if (nx * (L.x - ax) + ny * (L.y - ay) + nz * (L.z - az) <= 1e-12) continue;
+    facing++;
+    pushTri(polys, tris, pa, pb, pc);
+  }
+  const mp = safeUnion(polys);
+  return { unbounded: false, mp, area: mp ? multiPolyArea(mp) : NaN, tris, ptsAll, facing };
+}
+
+// 平行光（L → 无穷远，竖直向下）的正投影
+function shadowParallel(T) {
+  const polys = [], tris = [];
+  for (let o = 0; o < T.length; o += 9) {
+    const ux = T[o + 3] - T[o], uz = T[o + 5] - T[o + 2], vx = T[o + 6] - T[o], vz = T[o + 8] - T[o + 2];
+    if (uz * vx - ux * vz <= 1e-12) continue; // n.y > 0
+    pushTri(polys, tris, [T[o], T[o + 2]], [T[o + 3], T[o + 5]], [T[o + 6], T[o + 8]]);
+  }
+  const mp = safeUnion(polys);
+  return { mp, area: mp ? multiPolyArea(mp) : NaN };
+}
+
+// 2D 凸包（Andrew 单调链）—— 凸多面体快速路径
+function convexHull2D(pts) {
+  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (p.length < 3) return p;
+  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], up = [];
+  for (const q of p) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+  lo.pop(); up.pop();
+  return lo.concat(up);
+}
+
+// 独立校验：把各投影三角形光栅化到网格上，统计覆盖格子（与并集算法无关）
+function rasterArea(tris, N = 260) {
+  if (!tris.length) return 0;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const t of tris) for (const p of t) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+  const w = x1 - x0, hgt = y1 - y0, cs = Math.max(w, hgt) / N;
+  const nx = Math.ceil(w / cs) + 1, ny = Math.ceil(hgt / cs) + 1;
+  const cov = new Uint8Array(nx * ny);
+  for (const [a, b, c] of tris) {
+    const i0 = Math.max(0, Math.floor((Math.min(a[0], b[0], c[0]) - x0) / cs)), i1 = Math.min(nx - 1, Math.floor((Math.max(a[0], b[0], c[0]) - x0) / cs));
+    const j0 = Math.max(0, Math.floor((Math.min(a[1], b[1], c[1]) - y0) / cs)), j1 = Math.min(ny - 1, Math.floor((Math.max(a[1], b[1], c[1]) - y0) / cs));
+    for (let j = j0; j <= j1; j++) {
+      const py = y0 + (j + 0.5) * cs;
+      for (let i = i0; i <= i1; i++) {
+        const k = j * nx + i; if (cov[k]) continue;
+        const px = x0 + (i + 0.5) * cs;
+        if ((b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]) >= 0 &&
+            (c[0] - b[0]) * (py - b[1]) - (c[1] - b[1]) * (px - b[0]) >= 0 &&
+            (a[0] - c[0]) * (py - c[1]) - (a[1] - c[1]) * (px - c[0]) >= 0) cov[k] = 1;
+      }
+    }
+  }
+  let cnt = 0; for (let k = 0; k < cov.length; k++) cnt += cov[k];
+  return cnt * cs * cs;
+}
+
+/* =========================================================
+ *  6. 可视化：叠加层、光线、俯视图、曲线
+ * ========================================================= */
+function clearOverlay() {
+  for (const o of [overlayFill, overlayLine]) if (o) { overlayGroup.remove(o); o.geometry.dispose(); }
+  overlayFill = overlayLine = null;
+}
+function drawOverlay(res, h) {
+  clearOverlay();
+  if (res.unbounded || !res.mp) return;
+  const shapes = [], seg = [];
+  for (const poly of res.mp) {
+    const toV = r => r.slice(0, -1).map(([x, z]) => new THREE.Vector2(x, -z));
+    const sh = new THREE.Shape(toV(poly[0]));
+    for (let i = 1; i < poly.length; i++) sh.holes.push(new THREE.Path(toV(poly[i])));
+    shapes.push(sh);
+    for (const ring of poly) for (let i = 0; i < ring.length - 1; i++)
+      seg.push(ring[i][0], h + 0.012, ring[i][1], ring[i + 1][0], h + 0.012, ring[i + 1][1]);
+  }
+  overlayFill = new THREE.Mesh(new THREE.ShapeGeometry(shapes), overlayFillMat);
+  overlayFill.rotation.x = -Math.PI / 2;
+  overlayFill.position.y = h + 0.008;
+  overlayFill.renderOrder = 2;
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+  overlayLine = new THREE.LineSegments(lg, overlayLineMat);
+  overlayLine.renderOrder = 3;
+  overlayGroup.add(overlayFill, overlayLine);
+}
+function drawRays(res, L, h) {
+  const arr = [];
+  if (!res.unbounded && res.mp) {
+    const pts = [];
+    for (const poly of res.mp) for (const p of poly[0].slice(0, -1)) pts.push(p);
+    const step = Math.max(1, Math.ceil(pts.length / 72));
+    for (let i = 0; i < pts.length; i += step) arr.push(L.x, L.y, L.z, pts[i][0], h + 0.01, pts[i][1]);
+  }
+  raysGeom.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+  raysGeom.computeBoundingSphere();
+  dropGeom.setAttribute('position', new THREE.Float32BufferAttribute([L.x, L.y, L.z, L.x, h + 0.01, L.z], 3));
+  dropLine.computeLineDistances();
+  footMark.position.set(L.x, h + 0.01, L.z);
+}
+
+function setupCanvas(cv) {
+  const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio, 2);
+  if (cv.width !== Math.round(r.width * d) || cv.height !== Math.round(r.height * d)) { cv.width = Math.round(r.width * d); cv.height = Math.round(r.height * d); }
+  const ctx = cv.getContext('2d'); ctx.setTransform(d, 0, 0, d, 0, 0);
+  return { ctx, W: r.width, H: r.height };
+}
+function niceStep(range, target) {
+  const raw = range / target, p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
+  return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
+}
+
+const topCv = document.getElementById('top'), chartCv = document.getElementById('chart');
+function drawTopView(res, par, L) {
+  const { ctx, W, H } = setupCanvas(topCv);
+  ctx.clearRect(0, 0, W, H);
+  if (res.unbounded) {
+    ctx.fillStyle = '#ff6b6b'; ctx.font = '14px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('影子无界（存在顶点不低于光源）', W / 2, H / 2); return;
+  }
+  let x0 = L.x, x1 = L.x, y0 = L.z, y1 = L.z;
+  const ext = mp => { if (mp) for (const poly of mp) for (const p of poly[0]) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); } };
+  ext(res.mp); ext(par.mp);
+  const pad = 22, sc = Math.min((W - 2 * pad) / Math.max(x1 - x0, 1e-6), (H - 2 * pad) / Math.max(y1 - y0, 1e-6));
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const X = x => W / 2 + (x - cx) * sc, Y = y => H / 2 + (y - cy) * sc;
+  // 网格
+  const st = niceStep(Math.max(W, H) / sc, 8);
+  ctx.strokeStyle = '#1f2633'; ctx.lineWidth = 1; ctx.fillStyle = '#56607a'; ctx.font = '10px sans-serif';
+  for (let gx = Math.floor((cx - W / 2 / sc) / st) * st; gx <= cx + W / 2 / sc; gx += st) {
+    ctx.beginPath(); ctx.moveTo(X(gx), 0); ctx.lineTo(X(gx), H); ctx.stroke(); ctx.fillText(+gx.toFixed(3), X(gx) + 2, H - 4);
+  }
+  for (let gy = Math.floor((cy - H / 2 / sc) / st) * st; gy <= cy + H / 2 / sc; gy += st) {
+    ctx.beginPath(); ctx.moveTo(0, Y(gy)); ctx.lineTo(W, Y(gy)); ctx.stroke(); ctx.fillText(+gy.toFixed(3), 3, Y(gy) - 2);
+  }
+  ctx.fillStyle = '#8b94a7'; ctx.fillText('x →', W - 26, 12); ctx.fillText('z ↓', 4, 12);
+  const pathMP = mp => { ctx.beginPath(); for (const poly of mp) for (const ring of poly) { ring.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1]))); ctx.closePath(); } };
+  if (res.mp) {
+    pathMP(res.mp); ctx.fillStyle = 'rgba(255,154,74,0.45)'; ctx.fill('evenodd');
+    ctx.strokeStyle = '#ffb070'; ctx.lineWidth = 1.5; ctx.stroke();
+  }
+  if (par.mp) {
+    pathMP(par.mp); ctx.fillStyle = 'rgba(127,138,163,0.35)'; ctx.fill('evenodd');
+    ctx.setLineDash([4, 3]); ctx.strokeStyle = '#aab3c7'; ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.fillStyle = '#ffd27a'; ctx.beginPath(); ctx.arc(X(L.x), Y(L.z), 4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillText('L 垂足', X(L.x) + 6, Y(L.z) - 6);
+  ctx.fillStyle = '#ff9a4a'; ctx.font = 'bold 12px sans-serif';
+  ctx.fillText(`S = ${fmt(res.area)}`, 8, 26);
+}
+
+let curve = null;
+function drawChart(L, S, S0) {
+  const { ctx, W, H } = setupCanvas(chartCv);
+  ctx.clearRect(0, 0, W, H);
+  if (!curve || !curve.H.length) { ctx.fillStyle = '#56607a'; ctx.font = '12px sans-serif'; ctx.fillText('计算中…', 10, 20); return; }
+  const l = 42, r = 10, t = 10, b = 24;
+  const hx0 = curve.H[0], hx1 = curve.H[curve.H.length - 1];
+  // 光源贴近物体时面积趋于无穷，纵轴上限按当前值/渐近线截断，超出部分裁剪
+  const amax = Math.min(Math.max(...curve.A.filter(Number.isFinite)), Math.max((S || 0) * 2.2, (S0 || 0) * 4)) * 1.08, amin = 0;
+  const X = x => l + (x - hx0) / (hx1 - hx0) * (W - l - r), Y = y => H - b - (y - amin) / (amax - amin) * (H - t - b);
+  ctx.strokeStyle = '#1f2633'; ctx.fillStyle = '#56607a'; ctx.font = '10px sans-serif';
+  const sy = niceStep(amax, 4);
+  for (let y = 0; y <= amax; y += sy) { ctx.beginPath(); ctx.moveTo(l, Y(y)); ctx.lineTo(W - r, Y(y)); ctx.stroke(); ctx.fillText(+y.toFixed(2), 4, Y(y) + 3); }
+  const sx = niceStep(hx1 - hx0, 5);
+  for (let x = Math.ceil(hx0 / sx) * sx; x <= hx1; x += sx) ctx.fillText(+x.toFixed(2), X(x) - 6, H - 8);
+  ctx.fillText('Lᵧ', W - 18, H - 8);
+  if (Number.isFinite(S0)) { ctx.setLineDash([4, 3]); ctx.strokeStyle = '#7f8aa3'; ctx.beginPath(); ctx.moveTo(l, Y(S0)); ctx.lineTo(W - r, Y(S0)); ctx.stroke(); ctx.setLineDash([]); }
+  ctx.save(); ctx.beginPath(); ctx.rect(l, t, W - l - r, H - t - b); ctx.clip();
+  ctx.strokeStyle = '#ff9a4a'; ctx.lineWidth = 2; ctx.beginPath();
+  curve.H.forEach((x, i) => { const y = curve.A[i]; if (!Number.isFinite(y)) return; i ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y)); });
+  ctx.stroke(); ctx.restore(); ctx.lineWidth = 1;
+  if (Number.isFinite(S) && L.y >= hx0 && L.y <= hx1) {
+    ctx.fillStyle = '#ffd27a'; ctx.beginPath(); ctx.arc(X(L.y), Y(S), 4.5, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+/* =========================================================
+ *  7. 面板
+ * ========================================================= */
+const fmt = v => Number.isFinite(v) ? v.toFixed(4) : '—';
+const elArea = document.getElementById('area'), elStatus = document.getElementById('status'), elStats = document.getElementById('stats');
+let lastRes = null, lastPar = null, check = null;
+function updatePanel(res, par, L, h) {
+  const rows = [];
+  if (res.unbounded) {
+    elArea.textContent = '∞';
+    elStatus.className = 'bad';
+    elStatus.textContent = res.below ? '光源位于投影平面下方，无影子落在平面上' : `影子无界：多面体最高点 y=${res.maxY.toFixed(3)} ≥ 光源高度 ${L.y.toFixed(3)}`;
+  } else {
+    elArea.textContent = fmt(res.area);
+    elStatus.className = '';
+    elStatus.textContent = res.mp ? `影子由 ${res.mp.length} 个连通区域组成` + (res.mp.some(p => p.length > 1) ? '，含孔洞' : '') : '多边形并集失败';
+  }
+  rows.push(['形状', SHAPES[params.shape].label + (shapeMeta.convex ? ' · 凸' : ' · 非凸')]);
+  rows.push(['顶点 / 三角面', `${shapeMeta.nVerts} / ${shapeMeta.nTris}`]);
+  if (!res.unbounded) {
+    rows.push(['迎光三角面', `${res.facing}`]);
+    rows.push(['影子多边形顶点', `${res.mp ? res.mp.reduce((s, p) => s + p.reduce((q, r) => q + r.length - 1, 0), 0) : '—'}`]);
+    if (shapeMeta.convex) {
+      const hullA = Math.abs(ringArea(convexHull2D(res.ptsAll)));
+      const d = Math.abs(hullA - res.area) / Math.max(res.area, 1e-12);
+      rows.push(['凸包法面积', `${fmt(hullA)} <span class="${d < 1e-6 ? 'ok' : 'warn'}">(Δ ${(d * 100).toExponential(1)}%)</span>`]);
+    }
+    if (check && check.key === res.key) {
+      const d = Math.abs(check.raster - res.area) / Math.max(res.area, 1e-12);
+      rows.push(['光栅采样校验', `${fmt(check.raster)} <span class="${d < 0.01 ? 'ok' : 'warn'}">(误差 ${(d * 100).toFixed(2)}%)</span>`]);
+    } else rows.push(['光栅采样校验', '<span class="warn">计算中…</span>']);
+    rows.push(['平行光正投影 S∞', fmt(par.area)]);
+    rows.push(['放大倍数 S / S∞', Number.isFinite(par.area) && par.area > 0 ? (res.area / par.area).toFixed(4) + '×' : '—']);
+  }
+  rows.push(['光源 L', `(${L.x.toFixed(2)}, ${L.y.toFixed(2)}, ${L.z.toFixed(2)})`]);
+  rows.push(['平面 y = h', h.toFixed(2)]);
+  elStats.innerHTML = rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('');
+}
+
+/* =========================================================
+ *  8. 主循环
+ * ========================================================= */
+let dirty = true, lastChange = 0, lastIdle = 0, idlePending = false, T = null, version = 0;
+function markDirty() { dirty = true; lastChange = performance.now(); idlePending = true; }
+
+function recompute() {
+  const L = lightRig.position.clone(), h = params.planeH;
+  T = collectTris();
+  const res = shadowCentral(T, L, h);
+  res.key = ++version;
+  const par = shadowParallel(T);
+  lastRes = res; lastPar = par;
+  drawOverlay(res, h);
+  drawRays(res, L, h);
+  updatePanel(res, par, L, h);
+  drawTopView(res, par, L);
+  drawChart(L, res.area, par.area);
+}
+
+// 较重的计算（光栅校验 + 面积-高度曲线）在空闲时执行
+function idleWork() {
+  const L = lightRig.position.clone(), h = params.planeH;
+  if (lastRes && !lastRes.unbounded) check = { key: lastRes.key, raster: rasterArea(lastRes.tris) };
+  let maxY = -Infinity; for (let i = 1; i < T.length; i += 3) maxY = Math.max(maxY, T[i]);
+  const hMin = Math.max(maxY, h) + 0.25, hMax = Math.max(hMin + 4, L.y * 1.6, 14);
+  const Hs = [], As = [], N = 36;
+  for (let i = 0; i < N; i++) {
+    // 靠近物体时面积变化剧烈，采样点向低处加密
+    const u = i / (N - 1), Hy = hMin + (hMax - hMin) * u * u;
+    const r = shadowCentral(T, { x: L.x, y: Hy, z: L.z }, h);
+    Hs.push(Hy); As.push(r.unbounded ? NaN : r.area);
+  }
+  curve = { H: Hs, A: As };
+  updatePanel(lastRes, lastPar, L, h);
+  drawChart(L, lastRes.area, lastPar.area);
+}
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+  if (params.autoRotate) { mesh.rotation.y += dt * 0.5; mesh.rotation.x += dt * 0.21; markDirty(); }
+  if (dirty) { dirty = false; recompute(); }
+  const now = performance.now();
+  if (idlePending && (now - lastChange > 180 || now - lastIdle > 900)) { idlePending = false; lastIdle = now; idleWork(); }
+  orbit.update();
+  renderer.render(scene, camera);
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  if (lastRes) { drawTopView(lastRes, lastPar, lightRig.position); drawChart(lightRig.position, lastRes.area, lastPar.area); }
+});
+
+// 暴露给控制台调试 / 验证
+window.__shadow = { shadowCentral, shadowParallel, collectTris, rasterArea, setShape, lightRig, mesh, params, markDirty, get last() { return lastRes; } };
+
+setShape(params.shape);
+attachTC();
+animate();
+</script>
+</body>
+</html>
